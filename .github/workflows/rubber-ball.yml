@@ -162,5 +162,3 @@ jobs:
 #     permissions:
 #       contents: read
 #       id-token: write
-#
-# 不支持 PR 审查与行内评论触发：这两类事件运行在 PR 的合并引用上，不符合信任规则限定的默认分支。
