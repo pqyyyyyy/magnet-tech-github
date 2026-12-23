@@ -1,0 +1,166 @@
+# 皮球可复用工作流，以 GitHub App「Magnet Rubber Ball」的身份执行。各仓库通过调用文件引用，用法见文件末尾。
+#
+# 说明：
+#   - 仅限指定用户（默认 pqyyyyyy）在新建议题或评论（含 PR 对话区评论）中提及触发词（默认 @皮球）时触发。
+#   - App 使用 GitHub Actions OIDC 认证，无需私钥，各仓库也不必配置密钥。
+#   - 接口地址与密钥取自组织级 Actions Variables，由 App 在运行时读取，组织内只需配置一次。
+#   - 通过第三方 Anthropic 兼容接口驱动 Claude Code Action。
+#   - 触发词后请保留空格、换行或英文标点（例如：@皮球 帮我看下这段代码）。
+name: Rubber Ball
+
+on:
+  workflow_call:
+    inputs:
+      trigger_user:
+        description: 允许触发的 GitHub 用户名
+        type: string
+        default: pqyyyyyy
+      trigger_phrase:
+        description: 触发关键词
+        type: string
+        default: "@皮球"
+      model:
+        description: 默认使用的模型 ID
+        type: string
+        default: gpt-6.3-astra
+      effort:
+        description: 默认思考深度（low / medium / high / max）
+        type: string
+        default: high
+      branch_prefix:
+        description: 自动创建分支的前缀
+        type: string
+        default: "rubber-ball/"
+      allow_non_write_user:
+        description: 是否允许 trigger_user 在无仓库 write 权限（如 triage）时触发
+        type: boolean
+        default: true
+
+jobs:
+  rubber-ball:
+    # 仅限指定用户触发，且内容须包含触发词
+    if: >-
+      github.actor == inputs.trigger_user &&
+      github.event.sender.login == inputs.trigger_user &&
+      (
+        (github.event_name == 'issue_comment' && contains(github.event.comment.body, inputs.trigger_phrase)) ||
+        (github.event_name == 'issues' && (contains(github.event.issue.body, inputs.trigger_phrase) || contains(github.event.issue.title, inputs.trigger_phrase)))
+      )
+    runs-on: ubuntu-latest
+    # App 令牌有效期为 1 小时，须在此之前结束
+    timeout-minutes: 55
+    permissions:
+      contents: read
+      id-token: write
+    # 同一议题或 PR 同时只运行一个任务，避免并发修改分支产生冲突
+    concurrency:
+      group: rubber-ball-${{ github.repository }}-${{ github.event.issue.number }}
+      cancel-in-progress: false
+    env:
+      # Client ID 用于标识 App，不是密钥
+      APP_CLIENT_ID: Iv23lid6mmtwLRVyWh9H
+    steps:
+      # 令牌仅限当前仓库，且不含读取组织变量的权限
+      - name: 获取 App 令牌
+        id: app
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ env.APP_CLIENT_ID }}
+          permission-contents: write
+          permission-issues: write
+          permission-pull-requests: write
+
+      # 另取一个只能读取组织变量的令牌，用后立即撤销
+      - name: 读取接口配置
+        id: config
+        env:
+          INSTALLATION_ID: ${{ steps.app.outputs.installation-id }}
+        run: |
+          set -euo pipefail
+
+          oidc=$(curl -fsS -G \
+            -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            --data-urlencode "audience=$GITHUB_SERVER_URL/login/oauth" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL" | jq -er .value)
+          echo "::add-mask::$oidc"
+
+          token=$(curl -fsS -X POST \
+            -H "Authorization: Bearer $oidc" \
+            -H "Accept: application/vnd.github+json" \
+            -d '{"permissions":{"organization_actions_variables":"read"}}' \
+            "$GITHUB_API_URL/app/installations/$INSTALLATION_ID/access_tokens?client_id=$APP_CLIENT_ID" | jq -er .token)
+          echo "::add-mask::$token"
+          trap 'curl -sS -o /dev/null -X DELETE -H "Authorization: Bearer $token" "$GITHUB_API_URL/installation/token" || true' EXIT
+
+          read_variable() {
+            curl -fsS \
+              -H "Authorization: Bearer $token" \
+              -H "Accept: application/vnd.github+json" \
+              "$GITHUB_API_URL/orgs/$GITHUB_REPOSITORY_OWNER/actions/variables/$1" | jq -er .value
+          }
+
+          # 先遮蔽再写入输出，避免密钥出现在日志中
+          for item in base_url:RUBBER_BALL_BASE_URL api_key:RUBBER_BALL_API_KEY; do
+            name=${item#*:}
+            if ! value=$(read_variable "$name"); then
+              echo "::error::无法读取组织变量 $name，请在组织设置的 Actions Variables 中检查。"
+              exit 1
+            fi
+            value=$(printf '%s' "$value" | tr -d '\r\n')
+            echo "::add-mask::$value"
+            echo "${item%%:*}=$value" >> "$GITHUB_OUTPUT"
+          done
+
+      - name: 检出代码
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          token: ${{ steps.app.outputs.token }}
+
+      - name: 运行皮球
+        uses: anthropics/claude-code-action@v1
+        with:
+          github_token: ${{ steps.app.outputs.token }}
+          anthropic_api_key: ${{ steps.config.outputs.api_key }}
+          trigger_phrase: ${{ inputs.trigger_phrase }}
+          label_trigger: ""
+          allowed_non_write_users: ${{ inputs.allow_non_write_user && inputs.trigger_user || '' }}
+          branch_prefix: ${{ inputs.branch_prefix }}
+          bot_name: "magnet-rubber-ball[bot]"
+          bot_id: "372702149"
+          claude_args: "--model ${{ inputs.model }} --effort ${{ inputs.effort }}"
+        env:
+          ANTHROPIC_BASE_URL: ${{ steps.config.outputs.base_url }}
+          ANTHROPIC_DEFAULT_SONNET_MODEL: ${{ inputs.model }}
+          ANTHROPIC_DEFAULT_OPUS_MODEL: ${{ inputs.model }}
+          ANTHROPIC_DEFAULT_HAIKU_MODEL: ${{ inputs.model }}
+          # 若中转站仅认 Authorization: Bearer 而不认 x-api-key，可取消下面这行注释：
+          # ANTHROPIC_CUSTOM_HEADERS: "Authorization: Bearer ${{ steps.config.outputs.api_key }}"
+
+# 组织内只需配置一次（组织设置 → Secrets and variables → Actions → Variables）：
+#   RUBBER_BALL_BASE_URL  第三方 Anthropic 兼容接口地址，末尾不带 /v1
+#   RUBBER_BALL_API_KEY   第三方接口密钥。Variables 不加密，建议使用有额度上限的专用密钥
+#   两项的 Repository access 均选 Selected repositories 且不勾选任何仓库，工作流通过 App 读取，不依赖该授权。
+#
+# 接入新仓库：
+#   1. 将 GitHub App「Magnet Rubber Ball」安装到该仓库。
+#   2. 在 App 的 Credentials → Workload federation 中添加规则：该仓库、
+#      .github/workflows/rubber-ball.yml、默认分支、事件 issue_comment 与 issues。每个 App 最多 10 条规则。
+#   3. 在该仓库默认分支添加以下 .github/workflows/rubber-ball.yml：
+#
+# # 调用组织统一的皮球工作流，逻辑见 magnet-tech/.github
+# name: Rubber Ball
+# on:
+#   issue_comment:
+#     types: [created]
+#   issues:
+#     types: [opened]
+#
+# jobs:
+#   rubber-ball:
+#     uses: magnet-tech/.github/.github/workflows/rubber-ball.yml@main
+#     permissions:
+#       contents: read
+#       id-token: write
+#
+# 不支持 PR 审查与行内评论触发：这两类事件运行在 PR 的合并引用上，不符合信任规则限定的默认分支。
