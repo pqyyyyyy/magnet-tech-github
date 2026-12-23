@@ -5,6 +5,7 @@
 #   主仓库分支的 PR：在 PR 分支上执行；有提交时推送至该分支。
 #   fork 的 PR：从主仓库获取 PR 代码；作者无写权限时先经安全审查，通过后执行，
 #     修改推送至 claude/pr-编号 分支。
+# 模型：触发内容含 haiku 时用 haiku_model，含 opus 时用 opus_model，否则用 default_model。
 # 状态评论以 Claude App 身份发布，执行期间同步任务清单；附图存放于 refs/claude-assets/main（克隆时不下载）。
 name: Claude
 
@@ -16,13 +17,17 @@ on:
         type: string
         default: yzkrz
       default_model:
-        description: 未指定 opus 时使用的模型
+        description: 未指定 haiku 或 opus 时使用的模型
         type: string
-        default: claude-sonnet-5-5
+        default: claude-sonnet-5-6
       opus_model:
         description: 内容包含 opus 时使用的模型
         type: string
-        default: claude-opus-5-5
+        default: claude-opus-5-6
+      haiku_model:
+        description: 内容包含 haiku 时使用的模型（优先于 opus）
+        type: string
+        default: claude-haiku-5-5
       effort:
         description: 思考强度
         type: string
@@ -60,7 +65,13 @@ jobs:
       COMMENT_ID: ${{ github.event.comment.id || github.event.review.id }}
       COMMENT_KIND: ${{ github.event_name }}
       TRIGGER_USER: ${{ inputs.trigger_user }}
-      MODEL: ${{ contains(github.event.comment.body || github.event.review.body || github.event.issue.body, 'opus') && inputs.opus_model || inputs.default_model }}
+      # 按触发内容选择模型：含 haiku 用 Haiku，否则含 opus 用 Opus，其余用默认模型（匹配不区分大小写）
+      MODEL: >-
+        ${{
+        contains(github.event.comment.body || github.event.review.body || github.event.issue.body, 'haiku') && inputs.haiku_model ||
+        contains(github.event.comment.body || github.event.review.body || github.event.issue.body, 'opus') && inputs.opus_model ||
+        inputs.default_model
+        }}
       EFFORT: ${{ inputs.effort }}
       RUN_ID: ${{ github.run_id }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -124,6 +135,8 @@ jobs:
         if: always()
         run: node "$RUNNER_TEMP/run.mjs" revoke
 
+# 本仓库自身的调用文件见 .github/workflows/claude-mention.yml。
+#
 # 调用文件示例（放在各仓库的 .github/workflows/claude.yml）：
 #
 # name: Claude

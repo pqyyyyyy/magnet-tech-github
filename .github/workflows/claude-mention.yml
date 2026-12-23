@@ -1,0 +1,25 @@
+# 在本仓库的 issue、PR 与评论中 @claude 时调用 Claude 可复用工作流。
+# 其他仓库请引用 magnet-tech/.github/.github/workflows/claude.yml@main（示例见该文件末尾）。
+name: Claude（本仓库）
+on:
+  issue_comment:
+    types: [created]
+  pull_request_review_comment:
+    types: [created]
+  pull_request_review:
+    types: [submitted]
+  issues:
+    types: [opened]
+
+jobs:
+  claude:
+    uses: ./.github/workflows/claude.yml
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      statuses: write
+      id-token: write
+      actions: read
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
