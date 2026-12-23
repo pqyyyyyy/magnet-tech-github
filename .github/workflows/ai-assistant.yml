@@ -1,0 +1,112 @@
+# 自定义第三方模型 AI 助手可复用工作流。各仓库通过调用文件引用，用法见文件末尾。
+#
+# 说明：
+#   - 仅限指定用户（默认 pqyyyyyy）在 Issue / PR / 评论中提及触发词（默认 @皮球）时触发。
+#   - 使用工作流内置 github.token，无需安装官方 Claude GitHub App。
+#   - 通过第三方 Anthropic 兼容接口驱动 Claude Code Action（AI_BASE_URL 末尾不带 /v1）。
+#   - 触发词后请保留空格、换行或英文标点（例如：@皮球 帮我看下这段代码）。
+name: AI Assistant
+
+on:
+  workflow_call:
+    inputs:
+      trigger_user:
+        description: 允许触发的 GitHub 用户名
+        type: string
+        default: pqyyyyyy
+      trigger_phrase:
+        description: 触发关键词
+        type: string
+        default: "@皮球"
+      model:
+        description: 默认使用的模型 ID
+        type: string
+        default: gpt-6.3-astra
+      effort:
+        description: 默认思考深度（low / medium / high / max）
+        type: string
+        default: high
+      branch_prefix:
+        description: 自动创建分支的前缀
+        type: string
+        default: "ai/"
+      allow_non_write_user:
+        description: 是否允许 trigger_user 在无仓库 write 权限（如 triage）时触发
+        type: boolean
+        default: true
+    secrets:
+      AI_BASE_URL:
+        description: 第三方 Anthropic 兼容接口地址（末尾不带 /v1）
+        required: true
+      AI_API_KEY:
+        description: 第三方接口 API Key
+        required: true
+
+jobs:
+  ai-assistant:
+    # 仅限指定用户触发，且内容须包含触发词
+    if: >-
+      github.actor == inputs.trigger_user &&
+      github.event.sender.login == inputs.trigger_user &&
+      (
+        (github.event_name == 'issue_comment' && contains(github.event.comment.body, inputs.trigger_phrase)) ||
+        (github.event_name == 'pull_request_review_comment' && contains(github.event.comment.body, inputs.trigger_phrase)) ||
+        (github.event_name == 'pull_request_review' && contains(github.event.review.body, inputs.trigger_phrase)) ||
+        (github.event_name == 'issues' && (contains(github.event.issue.body, inputs.trigger_phrase) || contains(github.event.issue.title, inputs.trigger_phrase)))
+      )
+    runs-on: ubuntu-latest
+    # 同一 Issue 或 PR 按顺序执行，避免并发修改分支产生冲突
+    concurrency:
+      group: ai-assistant-${{ github.repository }}-${{ github.event.issue.number || github.event.pull_request.number }}
+      cancel-in-progress: false
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: 运行 AI 助手
+        uses: anthropics/claude-code-action@v1
+        with:
+          github_token: ${{ github.token }}
+          anthropic_api_key: ${{ secrets.AI_API_KEY }}
+          trigger_phrase: ${{ inputs.trigger_phrase }}
+          label_trigger: ""
+          allowed_non_write_users: ${{ inputs.allow_non_write_user && inputs.trigger_user || '' }}
+          branch_prefix: ${{ inputs.branch_prefix }}
+          bot_name: "github-actions[bot]"
+          bot_id: "41898282"
+          claude_args: "--model ${{ inputs.model }} --effort ${{ inputs.effort }}"
+        env:
+          ANTHROPIC_BASE_URL: ${{ secrets.AI_BASE_URL }}
+          ANTHROPIC_DEFAULT_SONNET_MODEL: ${{ inputs.model }}
+          ANTHROPIC_DEFAULT_OPUS_MODEL: ${{ inputs.model }}
+          ANTHROPIC_DEFAULT_HAIKU_MODEL: ${{ inputs.model }}
+          # 若中转站仅认 Authorization: Bearer 而不认 x-api-key，可取消下面这行注释：
+          # ANTHROPIC_CUSTOM_HEADERS: "Authorization: Bearer ${{ secrets.AI_API_KEY }}"
+
+# 调用文件示例（放在组织下各业务仓库的 .github/workflows/ai-assistant.yml）：
+#
+# # 调用组织统一的 AI 助手可复用工作流，逻辑见 magnet-tech/.github
+# name: AI Assistant
+# on:
+#   issue_comment:
+#     types: [created]
+#   pull_request_review_comment:
+#     types: [created]
+#   pull_request_review:
+#     types: [submitted]
+#   issues:
+#     types: [opened]
+#
+# jobs:
+#   ai-assistant:
+#     uses: magnet-tech/.github/.github/workflows/ai-assistant.yml@main
+#     permissions:
+#       contents: write
+#       pull-requests: write
+#       issues: write
+#       actions: read
+#     secrets:
+#       AI_BASE_URL: ${{ secrets.AI_BASE_URL }}
+#       AI_API_KEY: ${{ secrets.AI_API_KEY }}
