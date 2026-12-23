@@ -3,7 +3,7 @@
 # 说明：
 #   - 仅限指定用户（默认 pqyyyyyy）在新建议题或评论（含 PR 对话区评论）中提及触发词（默认 @皮球）时触发。
 #   - App 使用 GitHub Actions OIDC 认证，无需私钥，各仓库也不必配置密钥。
-#   - 接口地址与密钥取自组织级 Actions Variables，由 App 在运行时读取，组织内只需配置一次。
+#   - 接口地址与密钥取自私有仓库 rubber-ball-config 的 Actions Variables，由 App 在运行时读取，组织内只需配置一次。
 #   - 通过第三方 Anthropic 兼容接口驱动 Claude Code Action。
 #   - 触发词后请保留空格、换行或英文标点（例如：@皮球 帮我看下这段代码）。
 name: Rubber Ball
@@ -59,8 +59,10 @@ jobs:
     env:
       # Client ID 用于标识 App，不是密钥
       APP_CLIENT_ID: Iv23lid6mmtwLRVyWh9H
+      # 存放接口地址与密钥的仓库，与调用方同属一个组织
+      CONFIG_REPOSITORY: rubber-ball-config
     steps:
-      # 令牌仅限当前仓库，且不含读取组织变量的权限
+      # 令牌仅限当前仓库，且不含读取变量的权限
       - name: 获取 App 令牌
         id: app
         uses: actions/create-github-app-token@v3
@@ -70,7 +72,7 @@ jobs:
           permission-issues: write
           permission-pull-requests: write
 
-      # 另取一个只能读取组织变量的令牌，用后立即撤销
+      # 另取一个只能读取配置仓库变量的令牌，用后立即撤销
       - name: 读取接口配置
         id: config
         env:
@@ -87,7 +89,7 @@ jobs:
           token=$(curl -fsS -X POST \
             -H "Authorization: Bearer $oidc" \
             -H "Accept: application/vnd.github+json" \
-            -d '{"permissions":{"organization_actions_variables":"read"}}' \
+            -d "{\"repositories\":[\"$CONFIG_REPOSITORY\"],\"permissions\":{\"actions_variables\":\"read\"}}" \
             "$GITHUB_API_URL/app/installations/$INSTALLATION_ID/access_tokens?client_id=$APP_CLIENT_ID" | jq -er .token)
           echo "::add-mask::$token"
           trap 'curl -sS -o /dev/null -X DELETE -H "Authorization: Bearer $token" "$GITHUB_API_URL/installation/token" || true' EXIT
@@ -96,14 +98,14 @@ jobs:
             curl -fsS \
               -H "Authorization: Bearer $token" \
               -H "Accept: application/vnd.github+json" \
-              "$GITHUB_API_URL/orgs/$GITHUB_REPOSITORY_OWNER/actions/variables/$1" | jq -er .value
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY_OWNER/$CONFIG_REPOSITORY/actions/variables/$1" | jq -er .value
           }
 
           # 先遮蔽再写入输出，避免密钥出现在日志中
           for item in base_url:RUBBER_BALL_BASE_URL api_key:RUBBER_BALL_API_KEY; do
             name=${item#*:}
             if ! value=$(read_variable "$name"); then
-              echo "::error::无法读取组织变量 $name，请在组织设置的 Actions Variables 中检查。"
+              echo "::error::无法读取变量 $name，请在 $GITHUB_REPOSITORY_OWNER/$CONFIG_REPOSITORY 仓库的 Actions Variables 中检查。"
               exit 1
             fi
             value=$(printf '%s' "$value" | tr -d '\r\n')
@@ -137,10 +139,10 @@ jobs:
           # 若中转站仅认 Authorization: Bearer 而不认 x-api-key，可取消下面这行注释：
           # ANTHROPIC_CUSTOM_HEADERS: "Authorization: Bearer ${{ steps.config.outputs.api_key }}"
 
-# 组织内只需配置一次（组织设置 → Secrets and variables → Actions → Variables）：
+# 接口配置（私有仓库 rubber-ball-config 的 Settings → Secrets and variables → Actions → Variables）：
 #   RUBBER_BALL_BASE_URL  第三方 Anthropic 兼容接口地址，末尾不带 /v1
 #   RUBBER_BALL_API_KEY   第三方接口密钥。Variables 不加密，建议使用有额度上限的专用密钥
-#   两项的 Repository access 均选 Selected repositories 且不勾选任何仓库，工作流通过 App 读取，不依赖该授权。
+#   App 须安装到该仓库。须使用 Variables，Secrets 无法被其他仓库的工作流读取。
 #
 # 接入新仓库：
 #   1. 将 GitHub App「Magnet Rubber Ball」安装到该仓库。
